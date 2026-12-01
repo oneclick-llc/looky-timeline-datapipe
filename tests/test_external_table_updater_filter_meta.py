@@ -30,7 +30,7 @@ def test_external_table_updater_empty_input_still_marks_stale_rows():
 
     update_external_table(Mock(), table)
 
-    table.meta_table.update_rows.assert_called_once()
+    table.meta_table.update_rows.assert_not_called()
     table.meta_table.mark_rows_deleted.assert_called_once_with(stale_idx, now=ANY)
 
 
