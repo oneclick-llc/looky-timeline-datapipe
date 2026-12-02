@@ -30,12 +30,9 @@ def update_external_table(ds: DataStore, table: DataTable, run_config: Optional[
 
         # TODO switch to iterative store_chunk and table.sync_meta_by_process_ts
 
-        table.meta_table.update_rows(
-            cast(
-                MetadataDF,
-                pd.concat([new_meta_df, changed_meta_df]),
-            ),
-        )
+        meta_dfs = [df for df in [new_meta_df, changed_meta_df] if not df.empty]
+        if meta_dfs:
+            table.meta_table.update_rows(cast(MetadataDF, pd.concat(meta_dfs)))
 
     for stale_idx in table.meta_table.get_stale_idx(now, run_config=run_config):
         logger.debug(f"Deleting {len(stale_idx.index)} rows from {table.name} data")
