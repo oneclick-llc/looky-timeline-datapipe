@@ -25,7 +25,7 @@ def make_df():
     return pd.DataFrame(
         {
             "id": idx,
-            "image": [Image.fromarray(np.random.randint(0, 256, (100, 100, 3)), "RGB") for i in idx],
+            "image": [Image.fromarray(np.random.randint(0, 256, (100, 100, 3), dtype=np.uint8)) for i in idx],
         }
     )
 
