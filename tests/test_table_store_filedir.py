@@ -246,7 +246,7 @@ def test_insert_json_rows(tmp_dir_with_json_data):
 def tmp_dir_with_img_data(tmp_dir):
     for i in range(10):
         with fsspec.open(f"{tmp_dir}/{i}.png", "wb+") as f:
-            im = Image.fromarray(np.zeros((100, 100, 3), dtype="u8"), "RGB")
+            im = Image.fromarray(np.zeros((100, 100, 3), dtype=np.uint8))
             im.save(f, format="png")
 
     yield tmp_dir
@@ -256,15 +256,15 @@ def tmp_dir_with_img_data(tmp_dir):
 def tmp_dir_with_img_data_several_suffixes(tmp_dir):
     for i in range(10):
         with fsspec.open(f"{tmp_dir}/{i}.png", "wb+") as f:
-            im = Image.fromarray(np.zeros((100, 100, 3), dtype="u8"), "RGB")
+            im = Image.fromarray(np.zeros((100, 100, 3), dtype=np.uint8))
             im.save(f, format="png")
         if i in [0, 2, 3, 6]:
             with fsspec.open(f"{tmp_dir}/{i}.jpg", "wb+") as f:
-                im = Image.fromarray(np.zeros((100, 100, 3), dtype="u8"), "RGB")
+                im = Image.fromarray(np.zeros((100, 100, 3), dtype=np.uint8))
                 im.save(f, format="JPEG")
         if i in [1, 6, 9]:
             with fsspec.open(f"{tmp_dir}/{i}.jpeg", "wb+") as f:
-                im = Image.fromarray(np.zeros((100, 100, 3), dtype="u8"), "RGB")
+                im = Image.fromarray(np.zeros((100, 100, 3), dtype=np.uint8))
                 im.save(f, format="JPEG")
 
     yield tmp_dir
@@ -340,7 +340,7 @@ def test_insert_png_rows(tmp_dir_with_img_data):
         pd.DataFrame(
             {
                 "id": ["bbb"],
-                "image": [Image.fromarray(np.zeros((100, 100, 3), "u8"), "RGB")],
+                "image": [Image.fromarray(np.zeros((100, 100, 3), dtype=np.uint8))],
             }
         )
     )
@@ -355,7 +355,7 @@ def test_insert_png_rows_several_suffixes(tmp_dir_with_img_data):
         pd.DataFrame(
             {
                 "id": ["bbb"],
-                "image": [Image.fromarray(np.zeros((100, 100, 3), "u8"), "RGB")],
+                "image": [Image.fromarray(np.zeros((100, 100, 3), dtype=np.uint8))],
             }
         )
     )
@@ -384,7 +384,7 @@ def test_insert_png_rows_from_numpy_array(tmp_dir_with_img_data):
 def test_insert_png_rows_from_string(tmp_dir_with_img_data):
     ts = TableStoreFiledir(f"{tmp_dir_with_img_data}/{{id}}.png", adapter=PILFile("png"))
 
-    img = Image.fromarray(np.zeros((100, 100, 3), "u8"), "RGB")
+    img = Image.fromarray(np.zeros((100, 100, 3), dtype=np.uint8))
     buffered = io.BytesIO()
     img.save(buffered, format="PNG")
     image_bytes = base64.b64encode(buffered.getvalue()).decode("utf-8")
@@ -596,4 +596,3 @@ def test_write_read_rows__filedir_pandas_parquet(
 
     for i, row in data_df.iterrows():
         assert row["data"].equals(saved_df['data'][i]), f"Pandas DataFrame data is not equal to data in parquet: {i}"
-    

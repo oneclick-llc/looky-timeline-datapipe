@@ -5,7 +5,7 @@ description = "`datapipe` is a realtime incremental ETL library for Python appli
 authors = [{ name = "Andrey Tatarinov", email = "a@tatarinov.co" }]
 readme = "README.md"
 
-requires-python = ">=3.9,<3.13"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     "fsspec>=2021.11.1",
     "pandas>=1.2.0",
@@ -16,7 +16,7 @@ dependencies = [
     "PyYAML>=5.3.1",
     "iteration-utilities>=0.11.0",
     "cityhash>=0.4.2,<0.5",
-    "Pillow>=10.0.0,<11",
+    "Pillow>=13.0.0,<14",
     "tqdm-loggable>=0.2,<0.3",
     "traceback-with-variables>=2.0.4,<3",
     "opentelemetry-api>=1.8.0,<2",
