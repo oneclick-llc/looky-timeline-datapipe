@@ -1727,11 +1727,11 @@ def _union_or_cross_join_ctes(
                 ctes=compute_input_ctes
             )
 
-            cross_join_clean_select = sa.select(
-                *[sa.column(k) for k in all_select_keys]
-            ).select_from(cross_join_raw)
-
-            cross_join_cte = cross_join_clean_select.cte(name="cross_join_clean")
+            cross_join_cte = (
+                sa.select(*[sa.column(k) for k in all_select_keys])
+                .select_from(cross_join_raw)
+                .cte(name="cross_join_clean")
+            )
 
             # Объединяем cross join результат с error_records через UNION
             union_sql = sa.union(

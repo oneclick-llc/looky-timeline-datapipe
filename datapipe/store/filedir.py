@@ -558,7 +558,7 @@ class TableStoreFiledir(TableStore):
             filepaths.append(f"{self.protocol_str}{f.path}")
 
         if len(ids) > 0:
-            pseudo_data_df = pd.DataFrame.from_records(
+            pseudo_data_df = pd.DataFrame(
                 {
                     **ids,
                     "ukey": ukeys,
