@@ -62,3 +62,51 @@ def test_delayed_commit_with_old_update_ts_is_processed_on_next_run(dbconn: DBCo
 
     assert processed_ids == ["first", "late"]
     assert sorted(output_dt.get_data()["id"].tolist()) == ["first", "late"]
+
+
+def test_output_update_ts_is_captured_when_output_is_written(dbconn: DBConn):
+    ds = DataStore(dbconn, create_meta_table=True)
+    input_dt = ds.create_table(
+        "write_timestamp_input",
+        TableStoreDB(
+            dbconn,
+            "write_timestamp_input",
+            [Column("id", String, primary_key=True), Column("value", Integer)],
+            create_table=True,
+        ),
+    )
+    output_dt = ds.create_table(
+        "write_timestamp_output",
+        TableStoreDB(
+            dbconn,
+            "write_timestamp_output",
+            [Column("id", String, primary_key=True), Column("value", Integer)],
+            create_table=True,
+        ),
+    )
+
+    transform_finished_at: list[float] = []
+
+    def transform(df: pd.DataFrame) -> pd.DataFrame:
+        time.sleep(0.05)
+        transform_finished_at.append(time.time())
+        return df
+
+    step = BatchTransformStep(
+        ds=ds,
+        name="write_timestamp_step",
+        func=transform,
+        input_dts=[ComputeInput(dt=input_dt, join_type="full")],
+        output_dts=[output_dt],
+        transform_keys=["id"],
+        use_offset_optimization=True,
+    )
+
+    input_dt.store_chunk(
+        pd.DataFrame({"id": ["one"], "value": [1]}),
+        now=time.time(),
+    )
+    step.run_full(ds)
+
+    output_update_ts = output_dt.get_metadata().iloc[0]["update_ts"]
+    assert output_update_ts >= transform_finished_at[0]
