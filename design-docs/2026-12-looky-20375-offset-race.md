@@ -1,5 +1,5 @@
 ---
-status: DRAFT
+status: IMPLEMENTED
 ---
 
 # Безопасный offset при отложенном commit
@@ -39,3 +39,9 @@ Non-goals:
 1. Добавить regression-тест с поздним commit старого `update_ts`.
 2. Добавить защитное окно к фильтрам чтения offset.
 3. Проверить тесты offset-оптимизации и обновить pin в `looky-timeline`.
+
+## Verification
+
+- `TEST_DB_ENV=sqlite uv run --package datapipe-core pytest -q tests/test_offset_race.py` — `1 passed`.
+- `TEST_DB_ENV=sqlite uv run --package datapipe-core pytest -q tests/test_offset*.py tests/offset_edge_cases --ignore=tests/offset_edge_cases/test_offset_production_bug.py` — `47 passed, 2 skipped, 1 xfailed, 1 xpassed`.
+- `uv lock --check` в `looky-timeline/app` — успешно.
