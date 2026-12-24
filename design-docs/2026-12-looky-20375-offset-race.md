@@ -44,6 +44,6 @@ Non-goals:
 
 ## Verification
 
-- `TEST_DB_ENV=sqlite uv run --package datapipe-core pytest -q tests/test_offset_race.py` — `1 passed`.
-- `TEST_DB_ENV=sqlite uv run --package datapipe-core pytest -q tests/test_offset*.py tests/offset_edge_cases --ignore=tests/offset_edge_cases/test_offset_production_bug.py` — `47 passed, 2 skipped, 1 xfailed, 1 xpassed`.
+- `TEST_DB_ENV=sqlite uv run --package datapipe-core pytest -q tests/test_offset_race.py` — `2 passed`.
+- Целевой прогон offset-тестов — `19 passed`.
 - `uv lock --check` в `looky-timeline/app` — успешно.
