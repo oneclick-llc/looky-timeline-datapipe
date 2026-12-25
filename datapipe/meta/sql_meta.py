@@ -144,7 +144,12 @@ class MetaTable:
 
         return sql
 
-    def get_metadata(self, idx: Optional[IndexDF] = None, include_deleted: bool = False) -> MetadataDF:
+    def get_metadata(
+        self,
+        idx: Optional[IndexDF] = None,
+        include_deleted: bool = False,
+        con: Optional[Any] = None,
+    ) -> MetadataDF:
         """
         Получить датафрейм с метаданными.
 
@@ -152,26 +157,29 @@ class MetaTable:
         include_deleted - флаг, возвращать ли удаленные строки, по умолчанию = False
         """
 
+        if con is None:
+            with self.dbconn.con.begin() as transaction_con:
+                return self.get_metadata(idx, include_deleted, con=transaction_con)
+
         res = []
         sql = sa.select(*self.sql_schema)  # type: ignore
 
-        with self.dbconn.con.begin() as con:
-            if idx is None:
-                sql = self._build_metadata_query(sql, idx, include_deleted)
-                return cast(MetadataDF, pd.read_sql_query(sql, con=con))
+        if idx is None:
+            sql = self._build_metadata_query(sql, idx, include_deleted)
+            return cast(MetadataDF, pd.read_sql_query(sql, con=con))
 
-            for chunk_idx in self._chunk_idx_df(idx):
-                chunk_sql = self._build_metadata_query(sql, chunk_idx, include_deleted)
+        for chunk_idx in self._chunk_idx_df(idx):
+            chunk_sql = self._build_metadata_query(sql, chunk_idx, include_deleted)
 
-                res.append(pd.read_sql_query(chunk_sql, con=con))
+            res.append(pd.read_sql_query(chunk_sql, con=con))
 
-            if len(res) > 0:
-                return cast(MetadataDF, pd.concat(res))
-            else:
-                return cast(
-                    MetadataDF,
-                    pd.DataFrame(columns=[column.name for column in self.sql_schema]),  # type: ignore
-                )
+        if len(res) > 0:
+            return cast(MetadataDF, pd.concat(res))
+        else:
+            return cast(
+                MetadataDF,
+                pd.DataFrame(columns=[column.name for column in self.sql_schema]),  # type: ignore
+            )
 
     def get_metadata_size(self, idx: Optional[IndexDF] = None, include_deleted: bool = False) -> int:
         """
@@ -208,7 +216,11 @@ class MetaTable:
     def _get_sql_param(self, param):
         return param.item() if hasattr(param, "item") else param
 
-    def get_existing_idx(self, idx: Optional[IndexDF] = None) -> IndexDF:
+    def get_existing_idx(self, idx: Optional[IndexDF] = None, con: Optional[Any] = None) -> IndexDF:
+        if con is None:
+            with self.dbconn.con.begin() as transaction_con:
+                return self.get_existing_idx(idx, con=transaction_con)
+
         sql = sa.select(*self.sql_schema)  # type: ignore
 
         if idx is not None:
@@ -227,11 +239,10 @@ class MetaTable:
 
         sql = sql.where(self.sql_table.c.delete_ts.is_(None))
 
-        with self.dbconn.con.begin() as con:
-            res_df: DataDF = pd.read_sql_query(
-                sql,
-                con=con,
-            )
+        res_df: DataDF = pd.read_sql_query(
+            sql,
+            con=con,
+        )
 
         return data_to_index(res_df, self.primary_keys)
 
@@ -247,7 +258,7 @@ class MetaTable:
 
     # TODO Может быть переделать работу с метадатой на контекстный менеджер?
     def get_changes_for_store_chunk(
-        self, hash_df: HashDF, now: Optional[float] = None
+        self, hash_df: HashDF, now: Optional[float] = None, con: Optional[Any] = None
     ) -> Tuple[IndexDF, IndexDF, MetadataDF, MetadataDF]:
         """
         Анализирует блок hash_df, выделяет строки new_ которые нужно добавить и строки changed_ которые нужно обновить
@@ -271,7 +282,9 @@ class MetaTable:
             )
 
         # получить meta по чанку
-        existing_meta_df = self.get_metadata(hash_to_index(hash_df, self.primary_keys), include_deleted=True)
+        existing_meta_df = self.get_metadata(
+            hash_to_index(hash_df, self.primary_keys), include_deleted=True, con=con
+        )
         hash_cols = list(hash_df.columns)
         meta_cols = self._get_meta_data_columns()
 
@@ -319,9 +332,13 @@ class MetaTable:
             cast(MetadataDF, changed_meta_df[meta_cols]),
         )
 
-    def update_rows(self, df: MetadataDF) -> None:
+    def update_rows(self, df: MetadataDF, con: Optional[Any] = None) -> None:
         if df.empty:
             return
+
+        if con is None:
+            with self.dbconn.con.begin() as transaction_con:
+                return self.update_rows(df, con=transaction_con)
 
         insert_sql = self.dbconn.insert(self.sql_table).values(df.to_dict(orient="records"))
 
@@ -335,26 +352,30 @@ class MetaTable:
             },
         )
 
-        with self.dbconn.con.begin() as con:
-            con.execute(sql)
+        con.execute(sql)
 
     def mark_rows_deleted(
         self,
         deleted_idx: IndexDF,
         now: Optional[float] = None,
+        con: Optional[Any] = None,
     ) -> None:
         if len(deleted_idx) > 0:
+            if con is None:
+                with self.dbconn.con.begin() as transaction_con:
+                    return self.mark_rows_deleted(deleted_idx, now=now, con=transaction_con)
+
             if now is None:
                 now = time.time()
 
-            meta_df = self.get_metadata(deleted_idx)
+            meta_df = self.get_metadata(deleted_idx, con=con)
 
             meta_df["hash"] = 0
             meta_df["delete_ts"] = now
             meta_df["update_ts"] = now
             meta_df["process_ts"] = now
 
-            self.update_rows(meta_df)
+            self.update_rows(meta_df, con=con)
 
     def get_stale_idx(
         self,
