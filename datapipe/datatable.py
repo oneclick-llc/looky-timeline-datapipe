@@ -7,9 +7,9 @@ from opentelemetry import trace
 from datapipe.event_logger import EventLogger
 from datapipe.meta.sql_meta import MetaTable, TransformInputOffsetTable
 from datapipe.run_config import RunConfig
-from datapipe.store.database import DBConn
+from datapipe.store.database import DBConn, TableStoreDB
 from datapipe.store.table_store import TableStore
-from datapipe.types import DataDF, IndexDF, MetadataDF, data_to_index, index_difference, index_to_data
+from datapipe.types import DataDF, HashDF, IndexDF, MetadataDF, data_to_index, index_difference, index_to_data
 
 if TYPE_CHECKING:
     try:
@@ -63,6 +63,34 @@ class DataTable:
         now: Optional[float] = None,
         run_config: Optional[RunConfig] = None,
     ) -> IndexDF:
+        if processed_idx is not None:
+            relevant_keys = set(self.primary_keys) & set(processed_idx.columns)
+            if not relevant_keys:
+                processed_idx = None
+
+        if data_df.duplicated(self.primary_keys).any():
+            raise ValueError("`data_df` index values should be unique")
+
+        hash_df = self.table_store.hash_rows(data_df) if not data_df.empty else None
+
+        if self._uses_shared_db_connection():
+            with self.meta_dbconn.con.begin() as con:
+                return self._store_chunk(data_df, processed_idx, now, run_config, hash_df=hash_df, con=con)
+
+        return self._store_chunk(data_df, processed_idx, now, run_config, hash_df=hash_df)
+
+    def _uses_shared_db_connection(self) -> bool:
+        return isinstance(self.table_store, TableStoreDB) and self.table_store.dbconn is self.meta_dbconn
+
+    def _store_chunk(
+        self,
+        data_df: DataDF,
+        processed_idx: Optional[IndexDF] = None,
+        now: Optional[float] = None,
+        run_config: Optional[RunConfig] = None,
+        hash_df: Optional[HashDF] = None,
+        con: Optional[Any] = None,
+    ) -> IndexDF:
         """
         Записать новые данные в таблицу.
 
@@ -70,24 +98,22 @@ class DataTable:
         внутри `processed_idx`, но отсутствуют в `data_df`.
         """
 
-        # In case `processed_idx` is not None, check that it contains any of
-        # relevant columns
-        if processed_idx is not None:
-            relevant_keys = set(self.primary_keys) & set(processed_idx.columns)
-            if not relevant_keys:
-                processed_idx = None
-
-        # Check that all index values in `data_df` is unique
-        if data_df.duplicated(self.primary_keys).any():
-            raise ValueError("`data_df` index values should be unique")
+        if data_df.empty:
+            data_df = pd.DataFrame(columns=self.primary_keys)
 
         changes = [IndexDF(pd.DataFrame(columns=self.primary_keys))]
+        data_idx = data_to_index(data_df, self.primary_keys)
+        deleted_idx = IndexDF(pd.DataFrame(columns=self.primary_keys))
+
+        if processed_idx is not None:
+            existing_idx = self.meta_table.get_existing_idx(processed_idx, con=con)
+            deleted_idx = index_difference(existing_idx, data_idx)
 
         with tracer.start_as_current_span(f"{self.name} store_chunk"):
             if not data_df.empty:
                 logger.debug(f"Inserting chunk {len(data_df.index)} rows into {self.name}")
 
-                hash_df = self.table_store.hash_rows(data_df)
+                assert hash_df is not None
 
                 with tracer.start_as_current_span("get_changes_for_store_chunk"):
                     (
@@ -95,42 +121,45 @@ class DataTable:
                         changed_index_df,
                         new_meta_df,
                         changed_meta_df,
-                    ) = self.meta_table.get_changes_for_store_chunk(hash_df, now)
+                    ) = self.meta_table.get_changes_for_store_chunk(hash_df, now, con=con)
 
                 new_df = index_to_data(data_df, new_index_df)
                 changed_df = index_to_data(data_df, changed_index_df)
 
-                # TODO implement transaction meckanism
                 with tracer.start_as_current_span("store data"):
-                    self.table_store.insert_rows(new_df)
-                    self.table_store.update_rows(changed_df)
+                    if con is None:
+                        self.table_store.insert_rows(new_df)
+                        self.table_store.update_rows(changed_df)
+                    else:
+                        db_store = cast(TableStoreDB, self.table_store)
+                        db_store.insert_rows(new_df, con=con)
+                        db_store.update_rows(changed_df, con=con)
 
-                with tracer.start_as_current_span("store metadata"):
+                if not new_df.empty:
+                    changes.append(data_to_index(new_df, self.primary_keys))
+                if not changed_df.empty:
+                    changes.append(data_to_index(changed_df, self.primary_keys))
+            with tracer.start_as_current_span("cleanup deleted rows"):
+                if not deleted_idx.empty:
+                    if con is None:
+                        self.table_store.delete_rows(deleted_idx)
+                    else:
+                        db_store = cast(TableStoreDB, self.table_store)
+                        db_store.delete_rows(deleted_idx, con=con)
+                    changes.append(deleted_idx)
+
+            with tracer.start_as_current_span("store metadata"):
+                if not data_df.empty:
                     self.meta_table.update_rows(
                         cast(
                             MetadataDF,
                             pd.concat([df for df in [new_meta_df, changed_meta_df] if not df.empty]),
-                        )
+                        ),
+                        con=con,
                     )
 
-                    if not new_df.empty:
-                        changes.append(data_to_index(new_df, self.primary_keys))
-                    if not changed_df.empty:
-                        changes.append(data_to_index(changed_df, self.primary_keys))
-            else:
-                data_df = pd.DataFrame(columns=self.primary_keys)
-
-            with tracer.start_as_current_span("cleanup deleted rows"):
-                data_idx = data_to_index(data_df, self.primary_keys)
-
-                if processed_idx is not None:
-                    existing_idx = self.meta_table.get_existing_idx(processed_idx)
-                    deleted_idx = index_difference(existing_idx, data_idx)
-
-                    self.delete_by_idx(deleted_idx, now=now, run_config=run_config)
-
-                    if not deleted_idx.empty:
-                        changes.append(deleted_idx)
+                if not deleted_idx.empty:
+                    self.meta_table.mark_rows_deleted(deleted_idx, now=now, con=con)
 
         return cast(IndexDF, pd.concat(changes))
 
@@ -139,12 +168,20 @@ class DataTable:
         idx: IndexDF,
         now: Optional[float] = None,
         run_config: Optional[RunConfig] = None,
+        con: Optional[Any] = None,
     ) -> None:
         if len(idx) > 0:
             logger.debug(f"Deleting {len(idx.index)} rows from {self.name} data")
 
-            self.table_store.delete_rows(idx)
-            self.meta_table.mark_rows_deleted(idx, now=now)
+            if con is None:
+                if self._uses_shared_db_connection():
+                    with self.meta_dbconn.con.begin() as transaction_con:
+                        return self.delete_by_idx(idx, now=now, run_config=run_config, con=transaction_con)
+                self.table_store.delete_rows(idx)
+            else:
+                db_store = cast(TableStoreDB, self.table_store)
+                db_store.delete_rows(idx, con=con)
+            self.meta_table.mark_rows_deleted(idx, now=now, con=con)
 
     def delete_stale_by_process_ts(
         self,
