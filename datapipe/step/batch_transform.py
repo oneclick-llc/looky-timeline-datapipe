@@ -583,8 +583,10 @@ class BaseBatchTransformStep(ComputeStep):
                     # Добавляем результат в результирующие чанки
                     # `process_ts` marks when the transform started; it can be stale after a
                     # long read/compute phase. The output update timestamp must describe the
-                    # write boundary instead.
-                    output_update_ts = time.time()
+                    # write boundary instead. Self-referencing steps keep process_ts so their
+                    # own output does not become a fresh input for the next run.
+                    is_self_referencing = any(inp.dt.name == res_dt.name for inp in self.input_dts)
+                    output_update_ts = process_ts if is_self_referencing else time.time()
                     change_idx = res_dt.store_chunk(
                         data_df=output_dfs[k],
                         processed_idx=idx,

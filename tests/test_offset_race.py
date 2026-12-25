@@ -110,3 +110,38 @@ def test_output_update_ts_is_captured_when_output_is_written(dbconn: DBConn):
 
     output_update_ts = output_dt.get_metadata().iloc[0]["update_ts"]
     assert output_update_ts >= transform_finished_at[0]
+
+
+def test_self_referencing_step_does_not_reprocess_its_output(dbconn: DBConn):
+    ds = DataStore(dbconn, create_meta_table=True)
+    table = ds.create_table(
+        "self_referencing_input",
+        TableStoreDB(
+            dbconn,
+            "self_referencing_input",
+            [Column("id", String, primary_key=True), Column("value", Integer)],
+            create_table=True,
+        ),
+    )
+    calls = 0
+
+    def transform(df: pd.DataFrame) -> pd.DataFrame:
+        nonlocal calls
+        calls += 1
+        return df.assign(value=1)
+
+    step = BatchTransformStep(
+        ds=ds,
+        name="self_referencing_step",
+        func=transform,
+        input_dts=[ComputeInput(dt=table, join_type="full")],
+        output_dts=[table],
+        transform_keys=["id"],
+        use_offset_optimization=True,
+    )
+
+    table.store_chunk(pd.DataFrame({"id": ["one"], "value": [0]}), now=time.time())
+    step.run_full(ds)
+    step.run_full(ds)
+
+    assert calls == 1

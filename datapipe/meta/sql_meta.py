@@ -44,7 +44,7 @@ logger = logging.getLogger("datapipe.meta.sql_meta")
 # AICODE-NOTE: writers stamp rows before committing their transaction. Reading a grace window
 # behind the stored offset lets a later commit with an older update_ts reach the next run;
 # 15 minutes covers the longest delay observed in looky-timeline production (668 seconds).
-OFFSET_GRACE_SECONDS = 15 * 60
+OFFSET_GRACE_SECONDS = 5 * 60
 
 TABLE_META_SCHEMA: List[sa.Column] = [
     sa.Column("hash", sa.Integer),

@@ -1,5 +1,5 @@
 ---
-status: IMPLEMENTED
+status: DRAFT
 ---
 
 # Безопасный offset при отложенном commit
@@ -29,11 +29,11 @@ Non-goals:
 ## Approach
 
 Фиксировать `update_ts` результата непосредственно перед `store_chunk`, а не
-в момент старта трансформации. Это убирает искусственно устаревшие timestamps
-после долгого чтения или вычисления. Дополнительно при чтении использовать окно:
-искать изменения начиная с offset минус 15 минут. Оно остаётся защитой от
-реального commit race, а финальный фильтр по `process_ts` не допускает повторной
-обработки уже успешных строк.
+в момент старта трансформации, кроме self-referencing шагов: им сохраняем
+`process_ts`, чтобы собственная запись не запускала шаг повторно. Для обычных
+шагов при чтении использовать окно 5 минут перед offset как защиту от реального
+commit race. Финальный фильтр по `process_ts` не допускает повторной обработки
+уже успешных строк.
 
 ## Implementation Steps
 
@@ -44,6 +44,15 @@ Non-goals:
 
 ## Verification
 
-- `TEST_DB_ENV=sqlite uv run --package datapipe-core pytest -q tests/test_offset_race.py` — `2 passed`.
+- `TEST_DB_ENV=sqlite uv run --package datapipe-core pytest -q tests/test_offset_race.py` — `3 passed`.
 - Целевой прогон offset-тестов — `19 passed`.
 - `uv lock --check` в `looky-timeline/app` — успешно.
+
+## Known boundaries
+
+- Offset по-прежнему считается по живой `input_meta` после обработки батча; если
+  `run_full` длится дольше защитного окна, отдельный новый ключ может потребовать
+  дополнительной обработки.
+- Для уже существующего ключа конкурентное изменение может быть отфильтровано
+  по `process_ts`; транзакционная запись data + meta рассматривается отдельным
+  stacked PR.
