@@ -145,7 +145,7 @@ class QdrantStore(TableStore):
                 ids=self.__get_ids(df),
                 vectors=df[self.embedding_field].apply(list).to_list(),
                 payloads=cast(
-                    List[Dict[str, Any]],
+                    List[Optional[Dict[str, Any]]],
                     df[self.payloads_filelds].to_dict(orient="records"),
                 ),
             ),
@@ -323,7 +323,7 @@ class QdrantShardedStore(TableStore):
                     ids=self.__get_ids(gdf),
                     vectors=gdf[self.embedding_field].apply(list).to_list(),
                     payloads=cast(
-                        List[Dict[str, Any]],
+                        List[Optional[Dict[str, Any]]],
                         df[self.payloads_filelds].to_dict(orient="records"),
                     ),
                 ),
