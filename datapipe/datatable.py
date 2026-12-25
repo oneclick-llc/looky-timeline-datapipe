@@ -98,6 +98,9 @@ class DataTable:
         внутри `processed_idx`, но отсутствуют в `data_df`.
         """
 
+        if data_df.empty:
+            data_df = pd.DataFrame(columns=self.primary_keys)
+
         changes = [IndexDF(pd.DataFrame(columns=self.primary_keys))]
         data_idx = data_to_index(data_df, self.primary_keys)
         deleted_idx = IndexDF(pd.DataFrame(columns=self.primary_keys))
@@ -136,9 +139,6 @@ class DataTable:
                     changes.append(data_to_index(new_df, self.primary_keys))
                 if not changed_df.empty:
                     changes.append(data_to_index(changed_df, self.primary_keys))
-            else:
-                data_df = pd.DataFrame(columns=self.primary_keys)
-
             with tracer.start_as_current_span("cleanup deleted rows"):
                 if not deleted_idx.empty:
                     if con is None:
