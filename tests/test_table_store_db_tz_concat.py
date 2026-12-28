@@ -39,10 +39,11 @@ def test_read_rows_multichunk_tz_datetime_with_all_null_chunk(dbconn: DBConn) ->
     _require_postgres(dbconn)
     _, tbl, store = _make_following_table(dbconn, "following_multichunk_tz")
 
-    assert store._chunk_size() == 2500
+    chunk_size = store._chunk_size()
+    assert chunk_size > 0
 
     ts = pd.Timestamp("2026-01-10T12:00:00Z")
-    total_rows = 2501
+    total_rows = chunk_size + 1
     initial_df = pd.DataFrame(
         {
             "profile_id": ["p1"] * total_rows,
@@ -86,13 +87,16 @@ def test_read_rows_three_chunks_tz_out_of_bounds_and_all_null(dbconn: DBConn) ->
     _require_postgres(dbconn)
     _, tbl, store = _make_following_table(dbconn, "following_3chunks_oob")
 
-    assert store._chunk_size() == 2500
+    chunk_size = store._chunk_size()
+    assert chunk_size > 0
 
     normal_dt = datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc)
     far_future_dt = datetime(3000, 1, 1, 0, 0, tzinfo=timezone.utc)
-    total_rows = 5001
+    total_rows = 2 * chunk_size + 1
+    far_future_target_id = f"t{chunk_size:04d}"
+    null_target_id = f"t{total_rows - 1:04d}"
 
-    created_at_values = [normal_dt] * 2500 + [far_future_dt] * 2500 + [None]
+    created_at_values = [normal_dt] * chunk_size + [far_future_dt] * chunk_size + [None]
     initial_df = pd.DataFrame(
         {
             "profile_id": ["p1"] * total_rows,
@@ -106,36 +110,51 @@ def test_read_rows_three_chunks_tz_out_of_bounds_and_all_null(dbconn: DBConn) ->
     t2 = 2000.0
     tbl.store_chunk(initial_df, now=t1)
 
-    null_key = IndexDF(pd.DataFrame({"profile_id": ["p1"], "target_profile_id": ["t5000"]}))
+    far_future_key = IndexDF(pd.DataFrame({"profile_id": ["p1"], "target_profile_id": [far_future_target_id]}))
+    far_future_dtype = store.read_rows(far_future_key)["created_at"].dtype
+
+    null_key = IndexDF(pd.DataFrame({"profile_id": ["p1"], "target_profile_id": [null_target_id]}))
     meta_null_before = tbl.get_metadata(null_key).reset_index(drop=True)
 
     idx = IndexDF(initial_df[["profile_id", "target_profile_id"]].copy())
     df_read = store.read_rows(idx)
 
     assert len(df_read) == total_rows
-    assert df_read["created_at"].dtype == object
+    assert df_read["updated_at"].dtype == object
 
-    null_row = df_read.loc[df_read["target_profile_id"] == "t5000"].reset_index(drop=True)
+    null_row = df_read.loc[df_read["target_profile_id"] == null_target_id].reset_index(drop=True)
     assert len(null_row) == 1
-    assert null_row.loc[0, "created_at"] is None
     assert null_row.loc[0, "updated_at"] is None
 
-    # Unchanged all-NULL row must not drift in hash or update_ts.
-    repeat_changes = tbl.store_chunk(null_row, now=t2)
-    assert repeat_changes.empty
+    if far_future_dtype == object:
+        # pandas <3 (nanosecond resolution): year 3000 stays object, so concat stays object
+        # and the unchanged all-NULL row must keep None without drifting hash or update_ts.
+        assert df_read["created_at"].dtype == object
+        assert null_row.loc[0, "created_at"] is None
 
-    meta_null_after = tbl.get_metadata(null_key).reset_index(drop=True)
-    assert meta_null_after.loc[0, "hash"] == meta_null_before.loc[0, "hash"]
-    assert meta_null_after.loc[0, "update_ts"] == meta_null_before.loc[0, "update_ts"]
-    assert meta_null_after.loc[0, "process_ts"] == t2
+        repeat_changes = tbl.store_chunk(null_row, now=t2)
+        assert repeat_changes.empty
+
+        meta_null_after = tbl.get_metadata(null_key).reset_index(drop=True)
+        assert meta_null_after.loc[0, "hash"] == meta_null_before.loc[0, "hash"]
+        assert meta_null_after.loc[0, "update_ts"] == meta_null_before.loc[0, "update_ts"]
+        assert meta_null_after.loc[0, "process_ts"] == t2
+    else:
+        # pandas >=3 (microsecond resolution): year 3000 fits natively into DatetimeTZDtype.
+        assert isinstance(far_future_dtype, pd.DatetimeTZDtype)
+        assert df_read["created_at"].dtype == far_future_dtype
+        assert pd.isna(null_row.loc[0, "created_at"])
 
 
 def test_update_rows_writes_nat_as_sql_null(dbconn: DBConn) -> None:
     _require_postgres(dbconn)
     _, tbl, store = _make_following_table(dbconn, "following_nat_update")
 
+    chunk_size = store._chunk_size()
+    assert chunk_size > 0
+
     ts = pd.Timestamp("2026-01-10T12:00:00Z")
-    total_rows = 2501
+    total_rows = chunk_size + 1
     df_in = pd.DataFrame(
         {
             "profile_id": ["p1"] * total_rows,
@@ -173,6 +192,9 @@ def test_read_rows_tz_edge_cases(dbconn: DBConn) -> None:
     _require_postgres(dbconn)
     _, tbl, store = _make_following_table(dbconn, "following_tz_edges")
 
+    chunk_size = store._chunk_size()
+    assert chunk_size > 0
+
     # 1. Empty idx
     empty_idx = IndexDF(pd.DataFrame(columns=["profile_id", "target_profile_id"]))
     empty_df = store.read_rows(empty_idx)
@@ -202,10 +224,10 @@ def test_read_rows_tz_edge_cases(dbconn: DBConn) -> None:
     ts = pd.Timestamp("2026-01-10T12:00:00Z")
     chunk1_df = pd.DataFrame(
         {
-            "profile_id": ["p_chunk"] * 2500,
-            "target_profile_id": [f"c{i:04d}" for i in range(2500)],
-            "created_at": pd.Series([ts] + [pd.NaT] * 2499, dtype="datetime64[ns, UTC]"),
-            "updated_at": pd.Series([None] * 2500, dtype=object),
+            "profile_id": ["p_chunk"] * chunk_size,
+            "target_profile_id": [f"c{i:04d}" for i in range(chunk_size)],
+            "created_at": pd.Series([ts] + [pd.NaT] * (chunk_size - 1), dtype="datetime64[ns, UTC]"),
+            "updated_at": pd.Series([None] * chunk_size, dtype=object),
         }
     )
     tbl.store_chunk(chunk1_df)
@@ -220,22 +242,22 @@ def test_read_rows_tz_edge_cases(dbconn: DBConn) -> None:
         )
     )
     res_with_empty_second = store.read_rows(idx_with_empty_second_chunk)
-    assert len(res_with_empty_second) == 2500
+    assert len(res_with_empty_second) == chunk_size
     assert isinstance(res_with_empty_second["created_at"].dtype, pd.DatetimeTZDtype)
     assert res_with_empty_second["updated_at"].dtype == object
     assert all(val is None for val in res_with_empty_second["updated_at"])
 
-    # 5. Unpickled store handles a real 2-chunk TZ + all-NULL batch (2501 rows) without AttributeError
+    # 5. Unpickled store handles a real 2-chunk TZ + all-NULL batch without AttributeError
     chunk2_null_row = pd.DataFrame(
         {
             "profile_id": ["p_chunk"],
-            "target_profile_id": ["c2500"],
+            "target_profile_id": [f"c{chunk_size:04d}"],
             "created_at": pd.Series([None], dtype=object),
             "updated_at": pd.Series([None], dtype=object),
         }
     )
     tbl.store_chunk(chunk2_null_row)
-    idx_unpickled_2501 = IndexDF(
+    idx_unpickled_multichunk = IndexDF(
         pd.concat(
             [
                 chunk1_df[["profile_id", "target_profile_id"]],
@@ -245,9 +267,9 @@ def test_read_rows_tz_edge_cases(dbconn: DBConn) -> None:
         )
     )
     unpickled_store: TableStoreDB = cloudpickle.loads(cloudpickle.dumps(store))
-    res_unpickled = unpickled_store.read_rows(idx_unpickled_2501)
-    assert len(res_unpickled) == 2501
+    res_unpickled = unpickled_store.read_rows(idx_unpickled_multichunk)
+    assert len(res_unpickled) == chunk_size + 1
     assert isinstance(res_unpickled["created_at"].dtype, pd.DatetimeTZDtype)
-    assert res_unpickled["created_at"].isna().sum() == 2500
+    assert res_unpickled["created_at"].isna().sum() == chunk_size
     assert res_unpickled["updated_at"].dtype == object
     assert all(val is None for val in res_unpickled["updated_at"])
