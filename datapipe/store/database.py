@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union, 
 import numpy as np
 import pandas as pd
 from opentelemetry import trace
-from sqlalchemy import Column, MetaData, Table, create_engine, func, text
+from sqlalchemy import Column, DateTime, MetaData, Table, create_engine, func, text
 from sqlalchemy.pool import QueuePool, SingletonThreadPool
 from sqlalchemy.schema import SchemaItem
 from sqlalchemy.sql.base import SchemaEventTarget
@@ -181,6 +181,12 @@ class TableStoreDB(TableStore):
                 extend_existing=True,
             )
 
+        self._tz_datetime_columns: List[str] = [
+            column.name
+            for column in self.data_sql_schema
+            if isinstance(column.type, DateTime) and bool(column.type.timezone)
+        ]
+
         if create_table:
             self.data_table.create(self.dbconn.con, checkfirst=True)
 
@@ -265,6 +271,27 @@ class TableStoreDB(TableStore):
     def _get_sql_param(self, param):
         return param.item() if hasattr(param, "item") else param
 
+    def _align_tz_datetime_chunks(self, chunks: List[pd.DataFrame]) -> None:
+        if not self._tz_datetime_columns or len(chunks) <= 1:
+            return
+        for col in self._tz_datetime_columns:
+            non_null_dtypes = {
+                chunk[col].dtype
+                for chunk in chunks
+                if col in chunk.columns and not (chunk[col].dtype == object and chunk[col].isna().all())
+            }
+            if len(non_null_dtypes) != 1:
+                continue
+            target_dtype = next(iter(non_null_dtypes))
+            if not isinstance(target_dtype, pd.DatetimeTZDtype):
+                continue
+            for chunk in chunks:
+                if col not in chunk.columns:
+                    continue
+                series = chunk[col]
+                if series.dtype == object and series.isna().all():
+                    chunk[col] = pd.Series(pd.NaT, index=chunk.index, dtype=target_dtype)
+
     def read_rows(self, idx: Optional[IndexDF] = None) -> pd.DataFrame:
         sql = select(*self.data_table.c)
 
@@ -281,6 +308,11 @@ class TableStoreDB(TableStore):
                     chunk_df = pd.read_sql_query(chunk_sql, con=con)
 
                     res.append(chunk_df)
+
+            if len(res) == 1:
+                return res[0]
+
+            self._align_tz_datetime_chunks(res)
 
             return pd.concat(res, ignore_index=True)
 
