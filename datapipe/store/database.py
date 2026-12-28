@@ -221,7 +221,7 @@ class TableStoreDB(TableStore):
 
             yield cast(TAnyDF, chunk_idx)
 
-    def delete_rows(self, idx: IndexDF) -> None:
+    def delete_rows(self, idx: IndexDF, con: Optional[Any] = None) -> None:
         if idx is None or len(idx.index) == 0:
             return
 
@@ -229,15 +229,22 @@ class TableStoreDB(TableStore):
 
         for chunk_idx in self._chunk_idx_df(idx):
             sql = sql_apply_idx_filter_to_table(delete(self.data_table), self.data_table, self.primary_keys, chunk_idx)
-            with self.dbconn.con.begin() as con:
+            if con is None:
+                with self.dbconn.con.begin() as transaction_con:
+                    transaction_con.execute(sql)
+            else:
                 con.execute(sql)
 
-    def insert_rows(self, df: DataDF) -> None:
-        self.update_rows(df)
+    def insert_rows(self, df: DataDF, con: Optional[Any] = None) -> None:
+        self.update_rows(df, con=con)
 
-    def update_rows(self, df: DataDF) -> None:
+    def update_rows(self, df: DataDF, con: Optional[Any] = None) -> None:
         if df.empty:
             return
+
+        if con is None:
+            with self.dbconn.con.begin() as transaction_con:
+                return self.update_rows(df, con=transaction_con)
 
         # TODO разобраться, нужен ли этот блок кода, написать тесты на заполнение None/NULL
         insert_sql = self.dbconn.insert(self.data_table).values(
@@ -252,8 +259,7 @@ class TableStoreDB(TableStore):
         else:
             sql = insert_sql.on_conflict_do_nothing(index_elements=self.primary_keys)
 
-        with self.dbconn.con.begin() as con:
-            con.execute(sql)
+        con.execute(sql)
 
     # Fix numpy types in IndexDF
     def _get_sql_param(self, param):
