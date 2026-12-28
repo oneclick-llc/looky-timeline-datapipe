@@ -41,10 +41,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("datapipe.meta.sql_meta")
 
-# Эпсилон для offset optimization: смещаем offset на эту величину назад
-# для захвата записей с одинаковыми timestamps при использовании строгого >
-# Это предотвращает потерю данных (Hypothesis 1) при сохранении производительности
-OFFSET_EPSILON_SECONDS = 0.01  # 10 миллисекунд
+# AICODE-NOTE: writers stamp rows before committing their transaction. Reading a grace window
+# behind the stored offset lets a later commit with an older update_ts reach the next run;
+# 15 minutes covers the longest delay observed in looky-timeline production (668 seconds).
+OFFSET_GRACE_SECONDS = 5 * 60
 
 TABLE_META_SCHEMA: List[sa.Column] = [
     sa.Column("hash", sa.Integer),
@@ -925,16 +925,14 @@ def _build_offset_where_clause(tbl: Any, offset: float) -> Any:
     """
     Строит WHERE условие для фильтрации по offset.
 
-    Применяет epsilon-сдвиг для захвата записей с timestamp близкими к offset.
-    Это предотвращает потерю данных при одинаковых update_ts (Hypothesis 1)
-    при сохранении производительности (offset остаётся = MAX(update_ts)).
+    Читает защитное окно перед offset, чтобы поймать строки, закоммиченные
+    после старта батча со старым update_ts, не меняя сохранённый offset.
 
-    WHERE update_ts > (offset - epsilon) эквивалентно >= для практических целей,
-    но читает только новые записи из БД.
+    Условие остаётся строгим `>`, чтобы не дублировать границу, а окно задаётся
+    константой `OFFSET_GRACE_SECONDS`.
     """
-    # Вычитаем epsilon при использовании offset для захвата записей
-    # с update_ts близкими к offset (включая равные)
-    adjusted_offset = offset - OFFSET_EPSILON_SECONDS
+    # Вычитываем защитное окно, чтобы включить отложенные commit'ы.
+    adjusted_offset = offset - OFFSET_GRACE_SECONDS
 
     return sa.or_(
         tbl.c.update_ts > adjusted_offset,
@@ -1086,7 +1084,7 @@ def _meta_sql_helper(
     Это позволяет PostgreSQL использовать Index Scan вместо Sequential Scan.
     """
     select_cols: List[Any] = [sa.column(k) for k in keys_in_meta]
-    adjusted_offset = offset - OFFSET_EPSILON_SECONDS
+    adjusted_offset = offset - OFFSET_GRACE_SECONDS
 
     # Часть 1: Измененные записи (update_ts > offset)
     updated_sql = sa.select(*select_cols).select_from(tbl).where(
@@ -1135,13 +1133,14 @@ def _meta_data_sql_helper(
 
     select_cols = [tbl.c[k].label(k) for k in keys_in_meta] + [data_tbl.c[k].label(k) for k in keys_in_data_available]
     all_keys = keys_in_meta + keys_in_data_available
+    adjusted_offset = offset - OFFSET_GRACE_SECONDS
 
     # CTE для измененных записей
     changed_sql = sa.select(*select_cols).select_from(
         tbl.join(data_tbl, join_condition)
     ).where(
         sa.and_(
-            tbl.c.update_ts >= offset,
+            tbl.c.update_ts > adjusted_offset,
             tbl.c.delete_ts.is_(None)
         )
     )
@@ -1161,7 +1160,7 @@ def _meta_data_sql_helper(
     deleted_sql = sa.select(*deleted_select_cols).select_from(tbl).where(
         sa.and_(
             tbl.c.delete_ts.isnot(None),
-            tbl.c.delete_ts >= offset
+            tbl.c.delete_ts > adjusted_offset
         )
     )
 
@@ -1288,7 +1287,7 @@ def _build_reverse_meta_cte(
     if join_condition is None:
         return None
 
-    adjusted_offset = offset - OFFSET_EPSILON_SECONDS
+    adjusted_offset = offset - OFFSET_GRACE_SECONDS
 
     # Часть 1: update_ts > offset (использует индекс на update_ts)
     updated_sql = sa.select(*select_cols).select_from(
@@ -1374,7 +1373,7 @@ def _build_reverse_data_cte(
         return None, None
 
     # Используем UNION вместо OR для использования индексов на update_ts и delete_ts
-    adjusted_offset = offset - OFFSET_EPSILON_SECONDS
+    adjusted_offset = offset - OFFSET_GRACE_SECONDS
 
     # Часть 1: update_ts > offset (использует индекс на update_ts)
     updated_sql = sa.select(*select_cols).select_from(

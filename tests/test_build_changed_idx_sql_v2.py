@@ -8,7 +8,7 @@ from sqlalchemy import Column, Integer, String
 
 from datapipe.compute import ComputeInput, Table
 from datapipe.datatable import DataStore
-from datapipe.meta.sql_meta import TransformMetaTable, build_changed_idx_sql_v2
+from datapipe.meta.sql_meta import OFFSET_GRACE_SECONDS, TransformMetaTable, build_changed_idx_sql_v2
 from datapipe.store.database import DBConn, TableStoreDB
 
 
@@ -92,12 +92,13 @@ def test_build_changed_idx_sql_v2_with_offset_filters_new_records(dbconn: DBConn
         create_table=True,
     )
 
-    # Добавляем старые данные
-    old_time = time.time() - 100
+    # Добавляем данные старше защитного окна offset.
+    reference_time = time.time()
+    old_time = reference_time - OFFSET_GRACE_SECONDS - 10
     input_dt.store_chunk(pd.DataFrame({"id": ["1", "2"], "value": ["a", "b"]}), now=old_time)
 
     # Устанавливаем offset после старых данных
-    ds.offset_table.update_offset("test_transform2", "test_input2", old_time + 10)
+    ds.offset_table.update_offset("test_transform2", "test_input2", reference_time)
 
     # Добавляем новые данные
     new_time = time.time()
@@ -144,12 +145,16 @@ def test_build_changed_idx_sql_v2_with_error_records(dbconn: DBConn):
         create_table=True,
     )
 
-    # Добавляем данные
-    now = time.time()
-    input_dt.store_chunk(pd.DataFrame({"id": ["1", "2", "3"], "value": ["a", "b", "c"]}), now=now)
+    # Добавляем данные старше защитного окна offset.
+    reference_time = time.time()
+    old_time = reference_time - OFFSET_GRACE_SECONDS - 10
+    input_dt.store_chunk(
+        pd.DataFrame({"id": ["1", "2", "3"], "value": ["a", "b", "c"]}),
+        now=old_time,
+    )
 
     # Устанавливаем offset
-    ds.offset_table.update_offset("test_transform3", "test_input3", now + 10)
+    ds.offset_table.update_offset("test_transform3", "test_input3", reference_time)
 
     # Добавляем ошибочную запись в transform_meta
     transform_meta.insert_rows(pd.DataFrame({"id": ["error_id"]}))
